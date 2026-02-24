@@ -19,7 +19,7 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 {
-    'lanej/hotreload.nvim',
+    'diogo464/hotreload.nvim',
     opts = {}  -- Uses fs_event watchers by default
 }
 ```
@@ -32,6 +32,11 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
   - Polling uses more CPU but may be more compatible in some environments
 - `silent` (boolean): Suppress file reload notifications. Default: `true`
   - Set to `false` if you want to see notifications when files are reloaded
+- `log` (table|nil): Configure logging. Default: `nil` (disabled)
+  - `use_file` (boolean): Write logs to a file. Default: `false`
+  - `use_console` (boolean): Echo logs to `:messages`. Default: `false`
+  - `level` (string): Minimum level to log. Default: `"info"`
+  - Log file path: `stdpath("data")/hotreload.nvim/hotreload.nvim.log`
 
 ### Example: Enable polling (legacy mode)
 
@@ -39,10 +44,24 @@ If you experience issues with fs_event watchers, you can enable polling:
 
 ```lua
 {
-    'lanej/hotreload.nvim',
+    'diogo464/hotreload.nvim',
     opts = {
         interval = 500,  -- Poll every 500ms
         silent = true,
+    }
+}
+```
+
+### Example: Enable file logging
+
+```lua
+{
+    'diogo464/hotreload.nvim',
+    opts = {
+        log = {
+            use_file = true,
+            level = "debug",
+        }
     }
 }
 ```

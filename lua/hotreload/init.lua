@@ -1,6 +1,14 @@
+---@class LogOptions
+---@field use_console boolean|nil
+---@field highlights boolean|nil
+---@field use_file boolean|nil
+---@field level string|nil
+---@field float_precision number|nil
+
 ---@class Options
 ---@field interval integer|nil Check interval in milliseconds (nil to disable polling, use fs_event only)
 ---@field silent boolean Suppress reload notifications (default: true)
+---@field log LogOptions|nil
 
 ---@class Module
 ---@field options Options
@@ -16,6 +24,8 @@ local DEFAULT_OPTIONS = {
 
 -- Track fs_event watchers per buffer
 local watchers = {}
+
+local log = require("hotreload.log")
 
 ---@param tbl table
 ---@return Options
@@ -55,33 +65,39 @@ end
 ---@return nil
 local function reload_buffer_if_unmodified(buf, silent)
     if not vim.api.nvim_buf_is_valid(buf) then
+        log.trace("reload skip invalid buffer", buf)
         return
     end
 
     if not does_buffer_have_backing_file(buf) then
+        log.trace("reload skip no backing file", buf)
         return
     end
 
-    if not is_buffer_modified(buf) then
-        if silent then
-            -- Temporarily ignore FileChangedShell events to suppress messages
-            local old_eventignore = vim.o.eventignore
-            -- Append to existing eventignore instead of replacing
-            if old_eventignore == '' then
-                vim.o.eventignore = 'FileChangedShell'
-            else
-                vim.o.eventignore = old_eventignore .. ',FileChangedShell'
-            end
+    if is_buffer_modified(buf) then
+        log.debug("reload skip modified buffer", buf)
+        return
+    end
 
-            -- Wrap in pcall to handle buffer becoming invalid
-            pcall(vim.api.nvim_buf_call, buf, function()
-                vim.cmd('silent! checktime')
-            end)
-
-            vim.o.eventignore = old_eventignore
+    log.debug("reloading buffer", buf, silent and "silent" or "loud")
+    if silent then
+        -- Temporarily ignore FileChangedShell events to suppress messages
+        local old_eventignore = vim.o.eventignore
+        -- Append to existing eventignore instead of replacing
+        if old_eventignore == '' then
+            vim.o.eventignore = 'FileChangedShell'
         else
-            vim.cmd('checktime')
+            vim.o.eventignore = old_eventignore .. ',FileChangedShell'
         end
+
+        -- Wrap in pcall to handle buffer becoming invalid
+        pcall(vim.api.nvim_buf_call, buf, function()
+            vim.cmd('silent! checktime')
+        end)
+
+        vim.o.eventignore = old_eventignore
+    else
+        vim.cmd('checktime')
     end
 end
 
@@ -90,8 +106,9 @@ end
 local function stop_watching_buffer(buf)
     local w = watchers[buf]
     if w then
+        log.info("stopping watcher", buf, w.file)
         pcall(function()
-            w:stop()
+            w.handle:stop()
         end)
         watchers[buf] = nil
     end
@@ -101,17 +118,40 @@ end
 ---@param buf integer
 ---@param silent boolean
 local function start_watching_buffer(buf, silent)
+    log.trace("start_watching_buffer", buf)
+
     -- If already watching, don't create another watcher
     if watchers[buf] then
+        log.trace("already watching", buf)
         return
     end
 
     if not vim.api.nvim_buf_is_valid(buf) then
+        log.debug("buffer invalid", buf)
         return
     end
 
     local file = vim.api.nvim_buf_get_name(buf)
     if file == '' then
+        log.trace("buffer has no name", buf)
+        return
+    end
+
+    local dirname
+    if vim.fs and vim.fs.dirname then
+        dirname = vim.fs.dirname(file)
+    else
+        dirname = vim.fn.fnamemodify(file, ":h")
+    end
+    local basename
+    if vim.fs and vim.fs.basename then
+        basename = vim.fs.basename(file)
+    else
+        basename = vim.fn.fnamemodify(file, ":t")
+    end
+
+    if dirname == '' or dirname == nil then
+        log.debug("missing dirname for", file)
         return
     end
 
@@ -122,10 +162,14 @@ local function start_watching_buffer(buf, silent)
             vim.notify('hotreload.nvim: Failed to create fs_event watcher. Falling back to polling if enabled.', vim.log.levels.WARN)
             M._fs_event_warned = true
         end
+        log.warn("failed to create fs_event watcher")
         return
     end
 
     local function on_change(err, fname, status)
+        log.debug("on_change err", err)
+        log.debug("on_change fname", fname)
+        log.debug("on_change status", status)
         if err then
             -- Stop watching on error
             vim.schedule(function()
@@ -134,35 +178,58 @@ local function start_watching_buffer(buf, silent)
             return
         end
 
-        vim.schedule(function()
-            reload_buffer_if_unmodified(buf, silent)
-        end)
+        if fname and fname ~= basename then
+            log.trace("ignored event for", fname, "expected", basename)
+            return
+        end
+
+        if status and status.rename then
+            log.debug("rename event", basename)
+            vim.defer_fn(function()
+                reload_buffer_if_unmodified(buf, silent)
+            end, 50)
+            return
+        end
+
+        reload_buffer_if_unmodified(buf, silent)
     end
 
     local ok, err = pcall(function()
-        w:start(file, {}, vim.schedule_wrap(on_change))
+        w:start(dirname, {}, vim.schedule_wrap(on_change))
     end)
 
     if ok then
-        watchers[buf] = w
+        watchers[buf] = {
+            handle = w,
+            dir = dirname,
+            basename = basename,
+            file = file,
+        }
+        log.info("watching dir", dirname, "for", basename)
     else
         -- Log watcher start failure
         if not M._fs_event_start_warned then
             vim.notify('hotreload.nvim: Failed to start fs_event watcher: ' .. tostring(err), vim.log.levels.WARN)
             M._fs_event_start_warned = true
         end
+        log.error("failed to start watcher", err)
     end
 end
 
 ---Update watchers to match currently loaded buffers
 local function update_watchers()
+    log.trace("update_watchers")
     -- Get all loaded buffers with backing files
     local loaded_buffers = {}
+    local loaded_count = 0
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
         if vim.api.nvim_buf_is_loaded(buf) and does_buffer_have_backing_file(buf) then
             loaded_buffers[buf] = true
+            loaded_count = loaded_count + 1
         end
     end
+
+    log.debug("loaded buffers", loaded_count)
 
     -- Stop watching buffers that are no longer loaded or valid
     for buf, _ in pairs(watchers) do
@@ -192,6 +259,8 @@ local function reload_visible_buffers(silent)
         visible_buffers[buf] = true
     end
 
+    log.debug("polling reload", vim.tbl_count(visible_buffers))
+
     -- Only reload buffers that are currently visible
     for buf, _ in pairs(visible_buffers) do
         reload_buffer_if_unmodified(buf, silent)
@@ -204,12 +273,19 @@ end
 function M.setup(opts)
     M.options = options_from_table(opts)
 
+    if M.options.log ~= nil then
+        assert(type(M.options.log) == 'table', 'hotreload.nvim: log must be a table or nil')
+        log.new(M.options.log, true)
+    end
+
     -- Validate options
     if M.options.interval ~= nil then
         assert(type(M.options.interval) == 'number', 'hotreload.nvim: interval must be a number or nil')
         assert(M.options.interval > 0, 'hotreload.nvim: interval must be positive')
     end
     assert(type(M.options.silent) == 'boolean', 'hotreload.nvim: silent must be a boolean')
+
+    log.debug("setup options", M.options)
 
     -- Set up fs_event watchers for all loaded buffers
     -- BufEnter: When entering any buffer
