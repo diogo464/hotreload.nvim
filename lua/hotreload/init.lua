@@ -109,6 +109,8 @@ local function stop_watching_buffer(buf)
         log.info("stopping watcher", buf, w.file)
         pcall(function()
             w.handle:stop()
+            w.timer:stop()
+            w.timer:close()
         end)
         watchers[buf] = nil
     end
@@ -165,6 +167,7 @@ local function start_watching_buffer(buf, silent)
         log.warn("failed to create fs_event watcher")
         return
     end
+    local timer = vim.uv.new_timer()
 
     local function on_change(err, fname, status)
         log.debug("on_change err", err)
@@ -183,15 +186,13 @@ local function start_watching_buffer(buf, silent)
             return
         end
 
-        if status and status.rename then
-            log.debug("rename event", basename)
-            vim.defer_fn(function()
-                reload_buffer_if_unmodified(buf, silent)
-            end, 50)
-            return
-        end
-
-        reload_buffer_if_unmodified(buf, silent)
+        -- Reload once events settle (writes and renames). `>file` truncates, then
+        -- writes, usually with the same mtime: reloading in between would leave the
+        -- buffer empty, and nvim's checktime, which only compares mtime, won't fix it.
+        timer:stop()
+        timer:start(50, 0, vim.schedule_wrap(function()
+            reload_buffer_if_unmodified(buf, silent)
+        end))
     end
 
     local ok, err = pcall(function()
@@ -201,12 +202,14 @@ local function start_watching_buffer(buf, silent)
     if ok then
         watchers[buf] = {
             handle = w,
+            timer = timer,
             dir = dirname,
             basename = basename,
             file = file,
         }
         log.info("watching dir", dirname, "for", basename)
     else
+        timer:close()
         -- Log watcher start failure
         if not M._fs_event_start_warned then
             vim.notify('hotreload.nvim: Failed to start fs_event watcher: ' .. tostring(err), vim.log.levels.WARN)
