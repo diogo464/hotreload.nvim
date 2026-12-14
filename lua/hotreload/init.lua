@@ -92,12 +92,12 @@ local function reload_buffer_if_unmodified(buf, silent)
 
         -- Wrap in pcall to handle buffer becoming invalid
         pcall(vim.api.nvim_buf_call, buf, function()
-            vim.cmd('silent! checktime')
+            vim.cmd('silent! checktime ' .. buf)
         end)
 
         vim.o.eventignore = old_eventignore
     else
-        vim.cmd('checktime')
+        vim.cmd('checktime ' .. buf)
     end
 end
 
