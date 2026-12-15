@@ -90,11 +90,8 @@ local function reload_buffer_if_unmodified(buf, silent)
             vim.o.eventignore = old_eventignore .. ',FileChangedShell'
         end
 
-        -- Wrap in pcall to handle buffer becoming invalid
-        pcall(vim.api.nvim_buf_call, buf, function()
-            vim.cmd('silent! checktime ' .. buf)
-        end)
-
+        -- Restore eventignore even if the command fails.
+        pcall(vim.cmd, 'silent! checktime ' .. buf)
         vim.o.eventignore = old_eventignore
     else
         vim.cmd('checktime ' .. buf)
