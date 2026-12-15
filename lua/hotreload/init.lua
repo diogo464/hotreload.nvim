@@ -165,35 +165,41 @@ local function start_watching_buffer(buf, silent)
         return
     end
     local timer = vim.uv.new_timer()
+    local generation = 0
 
     local function on_change(err, fname, status)
-        log.debug("on_change err", err)
-        log.debug("on_change fname", fname)
-        log.debug("on_change status", status)
-        if err then
-            -- Stop watching on error
-            vim.schedule(function()
+        local ignored = fname and fname ~= basename
+        -- Logging and cleanup can call Neovim APIs, so defer them to the main loop.
+        vim.schedule(function()
+            if timer:is_closing() then return end
+            log.debug("on_change err", err)
+            log.debug("on_change fname", fname)
+            log.debug("on_change status", status)
+            if err then
                 stop_watching_buffer(buf)
-            end)
-            return
-        end
+            elseif ignored then
+                log.trace("ignored event for", fname, "expected", basename)
+            end
+        end)
+        if err or ignored then return end
 
-        if fname and fname ~= basename then
-            log.trace("ignored event for", fname, "expected", basename)
-            return
-        end
+        -- Invalidate queued reloads as soon as libuv sees a new event. Stopping
+        -- the timer cannot cancel a callback already queued by vim.schedule_wrap.
+        generation = generation + 1
+        local current_generation = generation
 
         -- Reload once events settle (writes and renames). `>file` truncates, then
         -- writes, usually with the same mtime: reloading in between would leave the
         -- buffer empty, and nvim's checktime, which only compares mtime, won't fix it.
         timer:stop()
         timer:start(50, 0, vim.schedule_wrap(function()
+            if current_generation ~= generation or timer:is_closing() then return end
             reload_buffer_if_unmodified(buf, silent)
         end))
     end
 
     local ok, err = pcall(function()
-        w:start(dirname, {}, vim.schedule_wrap(on_change))
+        w:start(dirname, {}, on_change)
     end)
 
     if ok then
